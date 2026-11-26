@@ -28,3 +28,7 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## Application rules
+
+- Keep source-workbook facts and derived growth calculations in a pure data module separate from route UI so dashboards and tests share one verifiable definition.
