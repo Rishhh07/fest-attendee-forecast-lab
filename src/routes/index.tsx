@@ -36,6 +36,7 @@ import {
 } from "@/lib/campusfest-data";
 
 type Page = "Command Center" | "Funnel Analytics" | "Campaigns" | "Budget & Scenarios";
+type ChannelMetric = (typeof channelPerformance)[number];
 
 const activeNavigation: { label: Page; icon: typeof Gauge }[] = [
   { label: "Command Center", icon: Gauge },
@@ -287,7 +288,7 @@ function MetricCard({
       </p>
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs text-muted-foreground">{detail}</span>
-        <Classification planning={planning}>{classification}</Classification>
+        <Classification planning={planning ?? false}>{classification}</Classification>
       </div>
     </section>
   );
@@ -744,7 +745,7 @@ function Campaigns({
 }: {
   search: string;
   onSearchChange: (value: string) => void;
-  campaigns: typeof channelPerformance;
+  campaigns: readonly ChannelMetric[];
 }) {
   const totalPeople = channelPerformance.reduce((sum, campaign) => sum + campaign.identifiedPeople, 0);
   const totalSpend = channelPerformance.reduce((sum, campaign) => sum + campaign.spend, 0);
