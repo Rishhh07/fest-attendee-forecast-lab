@@ -319,5 +319,11 @@ The goal is not simply to build a dashboard, but to connect growth measurement w
 
 ---
 
+## Live Demo
+
+🚀 **[Open CampusFest Growth OS](https://rishhh07-fest-attendee-forecast-lab.campusfest-growth-os.workers.dev)**
+
+**GitHub Repository:** [View Source Code](https://github.com/Rishhh07/fest-attendee-forecast-lab)
+
 **Built by Rishita Prajapati**  
 IIT Kharagpur | RISA Labs Growth APM Challenge
