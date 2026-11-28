@@ -82,10 +82,16 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
       { title: "CampusFest Growth OS" },
-      { name: "description", content: "CampusFest attendee growth analytics and planning workspace." },
+      {
+        name: "description",
+        content: "CampusFest attendee growth analytics and planning workspace.",
+      },
       { name: "author", content: "Lovable" },
       { property: "og:title", content: "CampusFest Growth OS" },
-      { property: "og:description", content: "CampusFest attendee growth analytics and planning workspace." },
+      {
+        property: "og:description",
+        content: "CampusFest attendee growth analytics and planning workspace.",
+      },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
       { name: "twitter:site", content: "@Lovable" },

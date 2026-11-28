@@ -2,12 +2,375 @@ import "./lib/error-capture";
 
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
+import {
+  buildCampaignGovernanceResult,
+  buildGrowthContext,
+  executeApprovedAction,
+  generateLocalAnalysis,
+  normalizeCurrencyLabels,
+  resolveGeminiModel,
+  validateProposedAction,
+  type CampaignGovernanceReview,
+  type GrowthAnalysisResponse,
+  type GrowthChatContext,
+  type GrowthAIProvider,
+  type ProposedAction,
+} from "./lib/growth-ai";
+import {
+  ACTIVE_GROWTH_DATASET,
+  type GrowthExperiment,
+  type GrowthTask,
+  type PlanningAssumptions,
+} from "./lib/campusfest-data";
 
 type ServerEntry = {
   fetch: (request: Request, env: unknown, ctx: unknown) => Promise<Response> | Response;
 };
 
 let serverEntryPromise: Promise<ServerEntry> | undefined;
+
+function jsonResponse(payload: unknown, status = 200) {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+    },
+  });
+}
+
+function getServerSecret(env: unknown, name: string) {
+  if (env && typeof env === "object" && name in env) {
+    const value = (env as Record<string, unknown>)[name];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  if (typeof process !== "undefined") {
+    const value = process.env[name];
+    if (value?.trim()) return value.trim();
+  }
+  return "";
+}
+
+function providerPrompt(question: string, context: GrowthChatContext) {
+  return `You are the CampusFest growth analyst. Use only the supplied JSON context and the user's question.
+
+Currency: All budgets, spend, and costs are in Indian rupees (INR). Always format amounts with ₹ and Indian digit grouping; never use $, USD, or another currency.
+
+Budget and strategy grounding (apply exactly):
+- Use approvedBudgetPlan for approved budget allocations. Keep acquisitionAllocationInr, attendanceRecoveryAllocationInr, initialExecutionBudgetInr, contingencyReserveInr, conditionalScaleUpReserveInr, and totalBudgetCeilingInr distinct; do not invent, recompute, or redistribute allocations.
+- conditionalScaleUpReserveIsUpfront is false. Treat that reserve as conditional, not as upfront or part of initial execution.
+- assumptions.baseRecovery and assumptions.stretchRecovery are attendee counts; approvedBudgetPlan.attendanceRecoveryAllocationInr is currency. Do not conflate them.
+- strategyPlan.acquisitionChannelMix percentages and attendee counts are for incremental acquisition only, never budget allocation. No per-channel budget percentages are supplied.
+- prioritisation.scores is null because no canonical prioritisation scores are available. Do not invent scores or infer them from historical CAC.
+- Editable assumptions and budget fields are scenario inputs; they do not override or redefine approvedBudgetPlan.
+
+Campaign governance (apply exactly):
+- SCALE only when achievement is at least 80%, actual campaign cost is at most 1.0x its approved campaign plan, tracking is at least 95%, and statistical evidence is sufficient.
+- CHANGE when achievement is 50–79%, or cost is above 1.0x and at most 1.25x plan, or tracking is below 95%, or statistical evidence is insufficient. A single review below 50% is CHANGE/monitor, never STOP; an audit or optimization task is allowed.
+- STOP only when achievement is below 50% for two consecutive reviews, or actual campaign cost is above 1.25x approved plan. The cost STOP gate is independent.
+- Do not infer current campaign spend, approved campaign budget, target achievement, tracking, or review history from historical workbook totals. If those current review facts are not supplied, say the decision cannot be determined. Do not recommend budget reallocation without evaluating these gates.
+- Return campaignReview as null unless the user's message supplies current review metrics. If supplied, include achievementByReview in chronological order, actualCampaignCost, approvedPlanCost, trackingPercent, and statisticalEvidenceSufficient. Never invent missing review evidence.
+
+Classifications:
+- historical = historical/source facts
+- campaigns = historical campaign facts; current status is not supplied
+- targets = planning targets, not actuals
+- assumptions = planning assumptions, not facts
+
+Return strict JSON only with this shape:
+{"summary":"string","recommendations":["string"],"campaignReview":null,"proposedActions":[{"type":"create_task","title":"string","owner":"string","priority":"Low|Medium|High","status":"Todo","dueDate":"YYYY-MM-DD"}]}
+
+Calculate performance from supplied data. Distinguish historical facts, targets, assumptions and simulated data. Do not claim causality. Proposed actions are suggestions only; the server will validate them. If no action is warranted, use [].
+
+Question: ${question}
+Context: ${JSON.stringify(context)}`;
+}
+
+function isCampaignGovernanceReview(value: unknown): value is CampaignGovernanceReview {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const review = value as Record<string, unknown>;
+  return (
+    Array.isArray(review["achievementByReview"]) &&
+    review["achievementByReview"].every(
+      (item) => typeof item === "number" && Number.isFinite(item),
+    ) &&
+    typeof review["actualCampaignCost"] === "number" &&
+    typeof review["approvedPlanCost"] === "number" &&
+    typeof review["trackingPercent"] === "number" &&
+    typeof review["statisticalEvidenceSufficient"] === "boolean"
+  );
+}
+
+function reviewIsGroundedInQuestion(review: CampaignGovernanceReview, question: string) {
+  if (
+    review.achievementByReview.length > 1 &&
+    !/\b(?:two|2|both|consecutive|back[- ]to[- ]back|in a row|second review|review\s*(?:#|number)?\s*2)\b/i.test(
+      question,
+    )
+  ) {
+    return false;
+  }
+  const percentages = [...question.matchAll(/(\d+(?:\.\d+)?)\s*(?:%|percent)/gi)].map((match) =>
+    Number(match[1]),
+  );
+  if (
+    !review.achievementByReview.every((achievement) => percentages.includes(achievement)) ||
+    !percentages.includes(review.trackingPercent)
+  ) {
+    return false;
+  }
+
+  const amounts = question
+    .replace(/\d[\d,]*(?:\.\d+)?\s*(?:%|percent)/gi, "")
+    .match(/\d[\d,]*(?:\.\d+)?/g)
+    ?.map((value) => Number(value.replaceAll(",", "")));
+  if (!amounts?.includes(review.actualCampaignCost) || !amounts.includes(review.approvedPlanCost)) {
+    return false;
+  }
+
+  const evidenceIsNegative =
+    /\b(?:insufficient|inadequate|not enough|no|underpowered|not significant)\b/i.test(question);
+  const evidenceIsPositive = /\b(?:sufficient|adequate|enough|significant|powered)\b/i.test(
+    question,
+  );
+  return review.statisticalEvidenceSufficient
+    ? evidenceIsPositive && !evidenceIsNegative
+    : evidenceIsNegative;
+}
+
+function isCampaignStopAction(action: ProposedAction) {
+  return /\b(?:stop|pause|halt|cancel|shut(?:\s*down)?|discontinue|terminate|suspend)\b/i.test(
+    action.title,
+  );
+}
+
+function recommendsBudgetReallocation(recommendation: string) {
+  const mentionsFunding = /\b(?:budget|fund(?:s|ing)?|spend|allocation)\b/i.test(recommendation);
+  const mentionsMovement = /\b(?:reallocat\w*|redistribut\w*|shift\w*|transfer\w*|move)\b/i.test(
+    recommendation,
+  );
+  return (
+    mentionsFunding &&
+    mentionsMovement &&
+    !/\b(?:do not|don't|never|avoid|shouldn't|not recommend|not suggest)\b.{0,50}\b(?:reallocat\w*|redistribut\w*|shift\w*|transfer\w*|move)\b/i.test(
+      recommendation,
+    )
+  );
+}
+
+function parseProviderJson(text: string, question: string): GrowthAnalysisResponse {
+  const cleaned = text
+    .trim()
+    .replace(/^```(?:json)?/i, "")
+    .replace(/```$/, "")
+    .trim();
+  const parsed = JSON.parse(cleaned) as Record<string, unknown>;
+  if (typeof parsed["summary"] !== "string") throw new Error("Malformed provider summary.");
+  const review =
+    isCampaignGovernanceReview(parsed["campaignReview"]) &&
+    reviewIsGroundedInQuestion(parsed["campaignReview"], question)
+      ? parsed["campaignReview"]
+      : undefined;
+  let campaignGovernanceResult: ReturnType<typeof buildCampaignGovernanceResult>;
+  try {
+    campaignGovernanceResult = buildCampaignGovernanceResult(review, question);
+  } catch {
+    campaignGovernanceResult = undefined;
+  }
+  const campaignDecision = campaignGovernanceResult?.decision;
+  const recommendations = Array.isArray(parsed["recommendations"])
+    ? parsed["recommendations"]
+        .filter((item): item is string => typeof item === "string")
+        .filter((item) => {
+          if (recommendsBudgetReallocation(item) && campaignDecision !== "SCALE") return false;
+          if (
+            /\b(?:stop|pause|halt|cancel|shut(?:\s*down)?|discontinue|terminate|suspend)\b/i.test(
+              item,
+            ) &&
+            campaignDecision !== "STOP" &&
+            !/\b(?:do not|don't|never|avoid|shouldn't)\b.{0,30}\b(?:stop|pause|halt|cancel|shut(?:\s*down)?|discontinue|terminate|suspend)\b/i.test(
+              item,
+            )
+          ) {
+            return false;
+          }
+          return true;
+        })
+        .slice(0, 5)
+    : [];
+  const proposedActions = [];
+  if (Array.isArray(parsed["proposedActions"])) {
+    for (const candidate of parsed["proposedActions"].slice(0, 3)) {
+      try {
+        const action = validateProposedAction(candidate);
+        if (isCampaignStopAction(action) && campaignDecision !== "STOP") continue;
+        if (recommendsBudgetReallocation(action.title) && campaignDecision !== "SCALE") continue;
+        proposedActions.push(action);
+      } catch {
+        // Invalid model suggestions are discarded rather than executed.
+      }
+    }
+  }
+  const normalizedSummary = normalizeCurrencyLabels(parsed["summary"]);
+  const safeSummary =
+    campaignDecision === "SCALE"
+      ? normalizedSummary
+      : normalizedSummary
+          .split(/(?<=[.!?])\s+/)
+          .filter(
+            (sentence) =>
+              !recommendsBudgetReallocation(sentence) &&
+              (campaignDecision === "STOP" ||
+                !/\b(?:stop|pause|halt|cancel|shut(?:\s*down)?|discontinue|terminate|suspend)\b/i.test(
+                  sentence,
+                ) ||
+                /\b(?:do not|don't|never|avoid|shouldn't)\b.{0,30}\b(?:stop|pause|halt|cancel|shut(?:\s*down)?|discontinue|terminate|suspend)\b/i.test(
+                  sentence,
+                )),
+          )
+          .join(" ");
+  return {
+    summary:
+      safeSummary ||
+      "Budget reallocation recommendations were withheld because the required performance gates were not established.",
+    recommendations: recommendations.map(normalizeCurrencyLabels),
+    proposedActions: proposedActions.map((action) => ({
+      ...action,
+      title: normalizeCurrencyLabels(action.title),
+      owner: normalizeCurrencyLabels(action.owner),
+    })),
+    engine: "gemini",
+    ...(campaignGovernanceResult
+      ? {
+          campaignDecision: campaignGovernanceResult.decision,
+          campaignDecisionPresentation: campaignGovernanceResult.presentation,
+        }
+      : {}),
+  };
+}
+
+const GEMINI_PROVIDER_TIMEOUT_MS = 45_000;
+
+type GeminiProviderPhase = "fetch" | "response_headers" | "response_body" | "processing";
+
+function logGeminiDiagnostic(
+  level: "info" | "warn" | "error",
+  event: string,
+  requestId: string,
+  startedAt: number,
+  phase: GeminiProviderPhase,
+  status?: number,
+  errorType?: "aborted" | "http_error" | "response_parse_error" | "provider_error",
+) {
+  const details = {
+    requestId,
+    elapsedMs: Date.now() - startedAt,
+    phase,
+    ...(status === undefined ? {} : { status }),
+    ...(errorType === undefined ? {} : { errorType }),
+  };
+  const log = level === "info" ? console.info : level === "warn" ? console.warn : console.error;
+  log(`[Gemini] ${event}`, details);
+}
+
+class GeminiProvider implements GrowthAIProvider {
+  name = "gemini" as const;
+  constructor(
+    private key: string,
+    private model: string,
+  ) {}
+  async generate(prompt: string, _context: GrowthChatContext, question: string) {
+    const requestId = crypto.randomUUID();
+    const startedAt = Date.now();
+    const controller = new AbortController();
+    let phase: GeminiProviderPhase = "fetch";
+    let status: number | undefined;
+    let timedOut = false;
+    logGeminiDiagnostic("info", "request started", requestId, startedAt, phase);
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      logGeminiDiagnostic("warn", "request timed out", requestId, startedAt, phase, status);
+      controller.abort();
+    }, GEMINI_PROVIDER_TIMEOUT_MS);
+    try {
+      const response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(this.model)}:generateContent`,
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-goog-api-key": this.key,
+          },
+          signal: controller.signal,
+          body: JSON.stringify({
+            contents: [{ role: "user", parts: [{ text: prompt }] }],
+            generationConfig: { temperature: 0.2, responseMimeType: "application/json" },
+          }),
+        },
+      );
+      status = response.status;
+      phase = "response_headers";
+      logGeminiDiagnostic("info", "response headers received", requestId, startedAt, phase, status);
+      if (!response.ok) {
+        if (response.status === 429)
+          throw new Error("The AI provider is rate limited. Please retry shortly.");
+        throw new Error(`AI provider returned HTTP ${response.status}.`);
+      }
+      phase = "response_body";
+      const payload = (await response.json()) as {
+        candidates?: { content?: { parts?: { text?: string }[] } }[];
+      };
+      logGeminiDiagnostic("info", "response body read", requestId, startedAt, phase, status);
+      const text =
+        payload.candidates?.[0]?.content?.parts?.map((part) => part.text ?? "").join("") ?? "";
+      if (!text) throw new Error("The AI provider returned an empty response.");
+      phase = "processing";
+      return parseProviderJson(text, question);
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") {
+        if (!timedOut) {
+          logGeminiDiagnostic(
+            "warn",
+            "request aborted",
+            requestId,
+            startedAt,
+            phase,
+            status,
+            "aborted",
+          );
+        }
+        throw new Error("The AI provider timed out. Please retry.");
+      }
+      logGeminiDiagnostic(
+        "error",
+        "provider error",
+        requestId,
+        startedAt,
+        phase,
+        status,
+        error instanceof SyntaxError
+          ? "response_parse_error"
+          : status !== undefined && (status < 200 || status >= 300)
+            ? "http_error"
+            : "provider_error",
+      );
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+}
+
+function getProvider(env: unknown): GrowthAIProvider | null {
+  const key = getServerSecret(env, "GEMINI_API_KEY");
+  return key
+    ? new GeminiProvider(key, resolveGeminiModel(getServerSecret(env, "GEMINI_MODEL")))
+    : null;
+}
+
+function getConfiguredProvider(env: unknown): "gemini" | "local" {
+  return getServerSecret(env, "GEMINI_API_KEY") ? "gemini" : "local";
+}
 
 async function getServerEntry(): Promise<ServerEntry> {
   if (!serverEntryPromise) {
@@ -50,6 +413,91 @@ function isH3SwallowedErrorBody(body: string): boolean {
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
     try {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/growth-chat/status") {
+        if (request.method !== "GET") {
+          return jsonResponse({ error: "Method not allowed." }, 405);
+        }
+        return jsonResponse({ provider: getConfiguredProvider(env) });
+      }
+      if (url.pathname === "/api/growth-chat" && request.method === "POST") {
+        let body: unknown;
+        try {
+          body = await request.json();
+        } catch {
+          return jsonResponse({ error: "Request body must be valid JSON." }, 400);
+        }
+        if (!body || typeof body !== "object" || Array.isArray(body)) {
+          return jsonResponse({ error: "Request body is invalid." }, 400);
+        }
+        const payload = body as Record<string, unknown>;
+        const message = typeof payload["message"] === "string" ? payload["message"].trim() : "";
+        if (!message) return jsonResponse({ error: "A message is required." }, 400);
+
+        const assumptions = payload["assumptions"] as PlanningAssumptions | undefined;
+        const tasks = payload["tasks"] as GrowthTask[] | undefined;
+        const experiments = payload["experiments"] as GrowthExperiment[] | undefined;
+        const channelMix = payload["channelMix"] as { name: string; share: number }[] | undefined;
+        if (
+          !assumptions ||
+          !Array.isArray(tasks) ||
+          !Array.isArray(experiments) ||
+          !Array.isArray(channelMix)
+        ) {
+          return jsonResponse({ error: "Current application context is incomplete." }, 400);
+        }
+
+        if (payload["approvedAction"] !== undefined) {
+          try {
+            const confirmed = executeApprovedAction(payload["approvedAction"]);
+            return jsonResponse({
+              ok: true,
+              confirmedAction: "Task creation was validated and approved.",
+              task: confirmed,
+            });
+          } catch (error) {
+            return jsonResponse(
+              { error: error instanceof Error ? error.message : "The proposed action is invalid." },
+              400,
+            );
+          }
+        }
+
+        const context = buildGrowthContext({
+          dataset: ACTIVE_GROWTH_DATASET,
+          assumptions,
+          tasks,
+          experiments,
+          channelMix,
+        });
+        const provider = getProvider(env);
+        if (!provider) {
+          return jsonResponse({
+            ...generateLocalAnalysis(message, context),
+            providerStatus: "fallback-active",
+          });
+        }
+        try {
+          const result = await provider.generate(
+            providerPrompt(message, context),
+            context,
+            message,
+          );
+          return jsonResponse({ ...result, providerStatus: "gemini-connected" });
+        } catch (error) {
+          return jsonResponse(
+            {
+              providerStatus: "provider-error",
+              error: error instanceof Error ? error.message : "Gemini request failed.",
+            },
+            502,
+          );
+        }
+      }
+      if (url.pathname === "/api/growth-chat" && request.method !== "POST") {
+        return jsonResponse({ error: "Method not allowed." }, 405);
+      }
+
       const handler = await getServerEntry();
       const response = await handler.fetch(request, env, ctx);
       return await normalizeCatastrophicSsrResponse(response);

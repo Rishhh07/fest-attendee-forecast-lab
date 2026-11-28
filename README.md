@@ -1,80 +1,62 @@
-# Fest Attendee Forecast Lab
+# CampusFest Growth OS
 
-I want to build a production-quality functional web application called CampusFest Growth OS for the RISA Labs Growth APM assignment, Challenge A: Attendee Growth.
+CampusFest Growth OS is a source-grounded attendee-growth planning workspace for the RISA Labs Growth APM assignment. It uses the existing React, TypeScript, TanStack Start, Vite, Tailwind, and Recharts stack.
 
-I have attached:
+**Live app:** https://fest-attendee-forecast-lab.lovable.app
 
-RISA Labs Growth APM Assignment.pdf
+**Lovable project:** https://lovable.dev/projects/5fe01f2c-0d39-488c-9d2d-ca7b27591575
 
-RISA_Growth_Calculation_Layer_v4.xlsx
+## Workspace
 
-(If available) the original Attendee Dataset.xlsx.
+- **Command Center:** historical attendance, planning targets, channel signals, and editable scenario highlights.
+- **Funnel Analytics:** the v4 external-registration funnel, conversion rates, and separately counted walk-ins.
+- **Campaigns:** searchable and sortable historical first-touch channel performance, with an attendee chart and CSV source export.
+- **Budget & Scenarios:** editable budget components, attendance targets, recovery assumptions, acquisition yield, and prospect ceiling.
+- **Strategy:** editable channel-mix shares recalculated against the current base scenario.
+- **Experiments:** persistent experiment hypotheses, owners, metrics, lifecycle status, filters, and manually entered outcome notes.
+- **Tasks:** persistent task ownership, priority, due date, status, and filters.
+- **Growth Copilot:** Gemini-backed analysis of current workbook metrics, planning inputs, tasks, and experiment records. It receives the approved budget plan separately from editable assumptions; strategy shares refer only to acquisition attendees, and no canonical prioritisation scores are defined. If no Gemini key is configured, it clearly identifies and uses local analytics.
+- **Data & Sources:** v4 source figures, metric definitions, planning inputs, and source limitations.
 
-Read and analyse all attachments before proposing an implementation.
+## Data integrity
 
-IMPORTANT INSTRUCTIONS:
+Workbook facts and derived calculations live in `src/lib/campusfest-data.ts`, separately from route UI. The source values are grouped in the typed `GrowthDataset`; `ACTIVE_GROWTH_DATASET` currently points to the default CampusFest v4 instance, and calculation/context builders accept a dataset explicitly. Workbook upload and replacement are not implemented. The historical baseline is 3,625 identified external people, 2,800 registrations, 2,500 confirmed registrations, 1,925 registered verified attendees, 125 verified walk-ins, and 2,050 unique verified attendees. Acquisition yield is registered verified attendees divided by identified external people; walk-ins are excluded.
 
-Treat the assignment PDF as the authoritative source for requirements.
+Channel totals are reported separately from the funnel. The channel rows sum to 3,500 identified people, 125 below the funnel total; the repository does not include an explanation for this difference, so the app does not allocate the missing count. First-touch attribution and CAC are not presented as causal incrementality. Targets, budget, recovery, and strategy mix are planning assumptions, not historical outcomes.
 
-Treat calculation workbook v4 as the latest analytical source of truth. Do not use older assumptions or invent replacement figures.
+The Copilot receives the approved acquisition and attendance-recovery allocations separately from the initial execution budget, contingency, conditional scale-up reserve, and total ceiling. The conditional reserve is not upfront execution funding. Strategy channel-mix shares describe incremental acquisition attendees, not budget percentages; no canonical channel prioritisation scores are present.
 
-Preserve the distinction between historical source facts, planning assumptions, forecasts, user-entered actuals and AI recommendations.
-
-The project must be functional, not a static dashboard or UI mockup.
-
-The embedded AI Growth Copilot is a high-priority feature and must work with the application's changing data.
-
-Do not assume that a feature is implemented merely because its UI exists.
-
-Do not introduce paid services or subscriptions. Prefer free-tier-compatible technologies.
-
-Do not expose API keys or credentials in frontend code.
-
-Use secure database policies. Never enable unrestricted anonymous write access.
-
-Do not silently replace unavailable integrations with fake functionality.
-
-Before writing code, provide:
-
-Proposed application architecture.
-
-Database schema and relationships.
-
-Data import and validation strategy.
-
-Calculation and metric definitions.
-
-Page/component structure.
-
-AI chatbot architecture and secure integration approach.
-
-Free-tier compatibility and any external configuration requirements.
-
-A phased implementation plan prioritising the most important evaluation criteria.
-
-Identify any conflicting figures or missing source data before implementation.
-
-Do not start coding, install packages, create database migrations or consume resources on implementation yet. I want to review the architecture first.
-
-This project was built with [Lovable](https://lovable.dev).
-
-**Live app**: https://fest-attendee-forecast-lab.lovable.app
-
-## Build with Lovable
-
-Continue developing this project in the [Lovable editor](https://lovable.dev/projects/5fe01f2c-0d39-488c-9d2d-ca7b27591575).
-
-- **Ship faster**: describe what you want to build and Lovable handles the code.
-- **Stay in sync**: every change made in Lovable is committed straight to this repository.
-- **Full ownership**: this code is yours. Push to `main` on GitHub and your changes sync back into Lovable, ready for your next prompt.
+Planning assumptions, tasks, experiments, and strategy mix persist in this browser's local storage. They are not synchronized to a server. Experiment outcomes remain blank unless entered by a user. The repository does not include the underlying attendee-level dataset or workbook file, so the UI does not claim to validate or re-import source rows.
 
 ## Development
 
-Prefer working locally? You need Node.js and npm — [install with nvm](https://github.com/nvm-sh/nvm#installing-and-updating).
+```sh
+npm install
+npm run dev
+```
+
+### Gemini configuration
+
+The development command runs Vite's Node.js server. Put `GEMINI_API_KEY=...` in the
+root `.dev.vars` file; it is gitignored and loaded into the development server process
+by `vite.config.ts` for server use. Restart `npm run dev` after changing the file.
+`src/server.ts` sends the key to Google in a server-side request header; it is not
+injected into client-side code.
+
+Production builds use Nitro's Cloudflare Worker runtime. Configure `GEMINI_API_KEY`
+as a secret in the Lovable project's Secrets settings so it is available as a Worker
+environment binding. If deploying the generated Worker independently, set the same
+binding with the deployment platform's secret management (for Wrangler:
+`wrangler secret put GEMINI_API_KEY`). Redeploy after setting or changing a secret.
+The app reports Gemini connected only after a successful Gemini response; otherwise
+the status reports fallback active when no key is configured, or provider error
+when a configured request fails.
+
+Run the checks with:
 
 ```sh
-git clone <this-repository-url>
-cd <repository-name>
-npm i
-npm run dev
+npm test
+npx tsc --noEmit
+npm run build
+npm run lint
 ```
