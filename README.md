@@ -28,6 +28,9 @@ The platform brings growth analytics, planning, and execution into one interacti
 
 <img width="1812" height="837" alt="image" src="https://github.com/user-attachments/assets/70fedda7-bc89-422c-939d-7a09d54bc5a5" />
 
+<img width="1807" height="841" alt="image" src="https://github.com/user-attachments/assets/0ecb9c03-716c-4702-bd6c-b5e5e3fcd3ad" />
+
+
 
 ## Historical Funnel & Growth Baseline
 
@@ -49,6 +52,9 @@ The planning acquisition yield is calculated as:
 `1,925 / 3,625 = 53.10%`
 
 This is a historical planning proxy, not a guaranteed future conversion rate.
+
+<img width="1806" height="842" alt="image" src="https://github.com/user-attachments/assets/761e7bc1-ae83-4d8a-82cf-d6d16d803983" />
+
 
 ### Funnel and Attribution Principles
 
@@ -98,6 +104,9 @@ The strategy separates acquisition from attendance recovery to avoid double-coun
 
 Channel prioritisation scores are management judgements, not statistically validated performance measures.
 
+<img width="1802" height="838" alt="image" src="https://github.com/user-attachments/assets/9ae76596-1eeb-45ae-9081-a816162bced0" />
+
+
 ## Budget Governance
 
 The approved budget ceiling is **₹3,00,000**.
@@ -115,6 +124,9 @@ Initial execution budget: **₹1,65,000**
 The entire budget is not committed upfront. Conditional scale-up funding is reserved for deployment based on campaign performance and decision gates.
 
 Acquisition channel-mix percentages represent the distribution of incremental acquisition attendees. They are not budget allocation percentages.
+
+<img width="1802" height="836" alt="image" src="https://github.com/user-attachments/assets/b1c389dc-56c9-4e72-bd0a-fa78b79fb5dd" />
+
 
 ## Campaign Governance: SCALE / CHANGE / STOP
 
@@ -143,6 +155,8 @@ It supports:
 - Campaign performance diagnosis.
 - Task and experiment recommendations.
 - Proposed execution actions requiring human confirmation.
+
+<img width="1843" height="843" alt="image" src="https://github.com/user-attachments/assets/434d627d-82db-4ab7-88eb-41e58cacb289" />
 
 ### Grounding & Guardrails
 
