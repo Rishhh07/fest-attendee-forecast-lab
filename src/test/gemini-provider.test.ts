@@ -185,6 +185,7 @@ describe("Gemini provider diagnostics", () => {
   });
 
   it("retries a 503 once after one second and preserves successful parsing", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
     const fetchMock = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(new Response("Private upstream error body.", { status: 503 }))
@@ -210,7 +211,10 @@ describe("Gemini provider diagnostics", () => {
     expect(diagnosticLogText()).not.toContain("Private upstream error body.");
   });
 
-  it("retries two consecutive 503 responses with one- and two-second backoff", async () => {
+  it("keeps jitter within 0–250ms above the exponential delay", async () => {
+    vi.spyOn(Math, "random")
+      .mockReturnValueOnce(0)
+      .mockReturnValueOnce(0.999999);
     const fetchMock = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(new Response(null, { status: 503 }))
@@ -220,20 +224,149 @@ describe("Gemini provider diagnostics", () => {
 
     const pendingResponse = server.fetch(growthChatRequest(), { GEMINI_API_KEY: apiKey }, {});
     await vi.advanceTimersByTimeAsync(0);
-    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    await vi.advanceTimersByTimeAsync(1_999);
+    await vi.advanceTimersByTimeAsync(2_249);
     expect(fetchMock).toHaveBeenCalledTimes(2);
-
     await vi.advanceTimersByTimeAsync(1);
     expect((await pendingResponse).status).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(Math.random).toHaveBeenCalledTimes(2);
+  });
+
+  it("extracts structured Google error metadata on a retried 503", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: 503,
+              status: "UNAVAILABLE",
+              message: "Google backend temporarily unavailable.",
+            },
+          }),
+          { status: 503 },
+        ),
+      )
+      .mockResolvedValueOnce(successfulGeminiResponse());
+    vi.stubGlobal("fetch", fetchMock);
+
+    const pendingResponse = server.fetch(growthChatRequest(), { GEMINI_API_KEY: apiKey }, {});
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect((await pendingResponse).status).toBe(200);
+    expect(console.warn).toHaveBeenCalledWith(
+      "[Gemini] transient provider response; retrying",
+      expect.objectContaining({
+        status: 503,
+        attempt: 1,
+        googleErrorStatus: "UNAVAILABLE",
+        googleErrorCode: 503,
+        googleErrorMessage: "Google backend temporarily unavailable.",
+      }),
+    );
+  });
+
+  it("handles malformed upstream error bodies without retrying non-retryable 4xx responses", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response("Malformed private upstream body.", { status: 400 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await server.fetch(growthChatRequest(), { GEMINI_API_KEY: apiKey }, {});
+
+    expect(response.status).toBe(502);
+    expect(await response.json()).toMatchObject({
+      error: "AI provider returned HTTP 400.",
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(console.error).toHaveBeenCalledWith(
+      "[Gemini] provider error",
+      expect.objectContaining({
+        status: 400,
+        attempt: 1,
+        errorType: "http_error",
+      }),
+    );
+    expect(diagnosticLogText()).not.toContain("Malformed private upstream body.");
+    expect(diagnosticLogText()).not.toContain("googleErrorMessage");
+  });
+
+  it("redacts keys and questions from structured upstream error messages", async () => {
+    const upstreamMessage = `Unavailable for ${question}; key ${apiKey}. ${"x".repeat(200)}`;
+    const upstreamBody = JSON.stringify({
+      error: {
+        code: 400,
+        status: "INVALID_ARGUMENT",
+        message: upstreamMessage,
+      },
+    });
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response(upstreamBody, { status: 400 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await server.fetch(growthChatRequest(), { GEMINI_API_KEY: apiKey }, {});
+
+    expect(response.status).toBe(502);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(diagnosticLogText()).not.toContain(apiKey);
+    expect(diagnosticLogText()).not.toContain(question);
+    expect(diagnosticLogText()).not.toContain(upstreamBody);
+    expect(diagnosticLogText()).toContain("[redacted]");
+    const providerErrorCall = vi
+      .mocked(console.error)
+      .mock.calls.find(([event]) => event === "[Gemini] provider error");
+    const loggedMessage = (
+      providerErrorCall?.[1] as { googleErrorMessage?: string } | undefined
+    )?.googleErrorMessage;
+    expect(loggedMessage).toBeDefined();
+    expect(loggedMessage?.length).toBeLessThanOrEqual(160);
+  });
+
+  it("does not start a retry when the overall timeout expires during backoff", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const fetchMock = vi.fn<typeof fetch>(
+      (_input, init) =>
+        new Promise<Response>((resolve, reject) => {
+          const responseTimer = setTimeout(
+            () => resolve(new Response(null, { status: 503 })),
+            44_500,
+          );
+          init?.signal?.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(responseTimer);
+              reject(new DOMException("Aborted", "AbortError"));
+            },
+            { once: true },
+          );
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const pendingResponse = server.fetch(growthChatRequest(), { GEMINI_API_KEY: apiKey }, {});
+    await vi.advanceTimersByTimeAsync(44_500);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(500);
+
+    const response = await pendingResponse;
+    expect(response.status).toBe(502);
+    expect(await response.json()).toMatchObject({
+      error: "The AI provider timed out. Please retry.",
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 
   it("returns a controlled failure after three consecutive 503 responses", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
     const fetchMock = vi
       .fn<typeof fetch>()
-      .mockResolvedValue(new Response("Private upstream error body.", { status: 503 }));
+      .mockImplementation(async () => new Response("Private upstream error body.", { status: 503 }));
     vi.stubGlobal("fetch", fetchMock);
 
     const pendingResponse = server.fetch(growthChatRequest(), { GEMINI_API_KEY: apiKey }, {});
@@ -250,7 +383,12 @@ describe("Gemini provider diagnostics", () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(console.error).toHaveBeenCalledWith(
       "[Gemini] provider error",
-      expect.objectContaining({ phase: "response_headers", status: 503, errorType: "http_error" }),
+      expect.objectContaining({
+        phase: "response_headers",
+        status: 503,
+        errorType: "http_error",
+        attempt: 3,
+      }),
     );
     expect(diagnosticLogText()).not.toContain(apiKey);
     expect(diagnosticLogText()).not.toContain(question);
@@ -258,6 +396,7 @@ describe("Gemini provider diagnostics", () => {
   });
 
   it("retries a 429 response and does not retry other 4xx responses", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
     const retryableFetch = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(new Response(null, { status: 429 }))
@@ -272,7 +411,7 @@ describe("Gemini provider diagnostics", () => {
 
     const nonRetryableFetch = vi
       .fn<typeof fetch>()
-      .mockResolvedValue(new Response("Private upstream error body.", { status: 400 }));
+      .mockResolvedValue(new Response("Private upstream error body.", { status: 401 }));
     vi.stubGlobal("fetch", nonRetryableFetch);
 
     const nonRetryableResponse = await server.fetch(
@@ -281,10 +420,14 @@ describe("Gemini provider diagnostics", () => {
       {},
     );
     expect(nonRetryableResponse.status).toBe(502);
+    expect(await nonRetryableResponse.json()).toMatchObject({
+      error: "AI provider returned HTTP 401.",
+    });
     expect(nonRetryableFetch).toHaveBeenCalledOnce();
   });
 
   it("retries transient network failures but does not retry an intentional abort", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
     const networkFetch = vi
       .fn<typeof fetch>()
       .mockRejectedValueOnce(new TypeError("Private network detail."))
@@ -332,9 +475,10 @@ describe("Gemini provider diagnostics", () => {
   });
 
   it("logs sanitized details for upstream and transport errors", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
     const fetchMock = vi
       .fn<typeof fetch>()
-      .mockResolvedValue(new Response("Private upstream error body.", { status: 503 }));
+      .mockImplementation(async () => new Response("Private upstream error body.", { status: 503 }));
     vi.stubGlobal("fetch", fetchMock);
 
     const pendingResponse = server.fetch(growthChatRequest(), { GEMINI_API_KEY: apiKey }, {});

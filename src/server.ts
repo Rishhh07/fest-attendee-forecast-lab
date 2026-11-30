@@ -316,12 +316,23 @@ function parseProviderJson(
 }
 
 const GEMINI_PROVIDER_TIMEOUT_MS = 45_000;
+const GEMINI_RETRY_JITTER_MAX_MS = 250;
 
 type GeminiProviderPhase =
   | "fetch"
   | "response_headers"
   | "response_body"
   | "processing";
+
+type GeminiGoogleErrorMetadata = {
+  googleErrorStatus?: string;
+  googleErrorCode?: number;
+  googleErrorMessage?: string;
+};
+
+type GeminiDiagnosticMetadata = GeminiGoogleErrorMetadata & {
+  attempt?: number;
+};
 
 function logGeminiDiagnostic(
   level: "info" | "warn" | "error",
@@ -335,6 +346,7 @@ function logGeminiDiagnostic(
     | "http_error"
     | "response_parse_error"
     | "provider_error",
+  metadata?: GeminiDiagnosticMetadata,
 ) {
   const details = {
     requestId,
@@ -342,6 +354,7 @@ function logGeminiDiagnostic(
     phase,
     ...(status === undefined ? {} : { status }),
     ...(errorType === undefined ? {} : { errorType }),
+    ...metadata,
   };
 
   const log =
@@ -352,6 +365,128 @@ function logGeminiDiagnostic(
         : console.error;
 
   log(`[Gemini] ${event}`, details);
+}
+
+function getGeminiRetryDelayMs(attempt: number) {
+  const baseDelayMs = attempt === 0 ? 1_000 : 2_000;
+  const jitterMs = Math.floor(Math.random() * (GEMINI_RETRY_JITTER_MAX_MS + 1));
+
+  return baseDelayMs + jitterMs;
+}
+
+function isAbortError(error: unknown) {
+  return (
+    error !== null &&
+    typeof error === "object" &&
+    "name" in error &&
+    error.name === "AbortError"
+  );
+}
+
+function sanitizeGeminiErrorMessage(
+  message: string,
+  key: string,
+  prompt: string,
+  question: string,
+) {
+  let sanitized = message
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  for (const sensitiveValue of [prompt, question, key]) {
+    if (sensitiveValue) {
+      sanitized = sanitized.split(sensitiveValue).join("[redacted]");
+    }
+  }
+
+  sanitized = sanitized.replace(/AIza[0-9A-Za-z_-]{20,}/g, "[redacted]");
+  return sanitized.slice(0, 160) || undefined;
+}
+
+function parseGeminiGoogleErrorMetadata(
+  body: string,
+  key: string,
+  prompt: string,
+  question: string,
+): GeminiGoogleErrorMetadata | undefined {
+  let payload: unknown;
+
+  try {
+    payload = JSON.parse(body);
+  } catch {
+    return undefined;
+  }
+
+  if (!payload || typeof payload !== "object" || !("error" in payload)) {
+    return undefined;
+  }
+
+  const error = payload.error;
+  if (!error || typeof error !== "object") {
+    return undefined;
+  }
+
+  const googleErrorStatus =
+    "status" in error &&
+    typeof error.status === "string" &&
+    /^[A-Z][A-Z0-9_]{0,39}$/.test(error.status)
+      ? error.status
+      : undefined;
+  const googleErrorCode =
+    "code" in error && typeof error.code === "number" && Number.isFinite(error.code)
+      ? error.code
+      : undefined;
+  const googleErrorMessage =
+    "message" in error && typeof error.message === "string"
+      ? sanitizeGeminiErrorMessage(error.message, key, prompt, question)
+      : undefined;
+
+  if (
+    googleErrorStatus === undefined &&
+    googleErrorCode === undefined &&
+    googleErrorMessage === undefined
+  ) {
+    return undefined;
+  }
+
+  return {
+    ...(googleErrorStatus === undefined ? {} : { googleErrorStatus }),
+    ...(googleErrorCode === undefined ? {} : { googleErrorCode }),
+    ...(googleErrorMessage === undefined ? {} : { googleErrorMessage }),
+  };
+}
+
+async function readGeminiGoogleErrorMetadata(
+  response: Response,
+  key: string,
+  prompt: string,
+  question: string,
+  signal: AbortSignal,
+): Promise<GeminiGoogleErrorMetadata | undefined> {
+  let body: string;
+
+  try {
+    body = await response.text();
+  } catch (error) {
+    if (signal.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
+
+    if (isAbortError(error)) {
+      throw error;
+    }
+
+    try {
+      await response.body?.cancel();
+    } catch {
+      throw new Error("The AI provider request failed. Please retry.");
+    }
+
+    return undefined;
+  }
+
+  return parseGeminiGoogleErrorMetadata(body, key, prompt, question);
 }
 
 function waitForGeminiRetry(delayMs: number, signal: AbortSignal): Promise<void> {
@@ -396,6 +531,8 @@ class GeminiProvider implements GrowthAIProvider {
     let phase: GeminiProviderPhase = "fetch";
     let status: number | undefined;
     let timedOut = false;
+    let attemptNumber = 0;
+    let googleErrorMetadata: GeminiGoogleErrorMetadata | undefined;
 
     logGeminiDiagnostic(
       "info",
@@ -415,6 +552,8 @@ class GeminiProvider implements GrowthAIProvider {
         startedAt,
         phase,
         status,
+        undefined,
+        { attempt: attemptNumber },
       );
 
       controller.abort();
@@ -430,6 +569,8 @@ class GeminiProvider implements GrowthAIProvider {
           throw new DOMException("Aborted", "AbortError");
         }
 
+        attemptNumber = attempt + 1;
+        googleErrorMetadata = undefined;
         phase = "fetch";
         status = undefined;
 
@@ -458,13 +599,11 @@ class GeminiProvider implements GrowthAIProvider {
             },
           );
         } catch (error) {
-          if (
-            controller.signal.aborted ||
-            (error !== null &&
-              typeof error === "object" &&
-              "name" in error &&
-              error.name === "AbortError")
-          ) {
+          if (controller.signal.aborted) {
+            throw new DOMException("Aborted", "AbortError");
+          }
+
+          if (isAbortError(error)) {
             throw error;
           }
 
@@ -480,8 +619,9 @@ class GeminiProvider implements GrowthAIProvider {
             phase,
             undefined,
             "provider_error",
+            { attempt: attemptNumber },
           );
-          await waitForGeminiRetry(attempt === 0 ? 1_000 : 2_000, controller.signal);
+          await waitForGeminiRetry(getGeminiRetryDelayMs(attempt), controller.signal);
           continue;
         }
 
@@ -495,7 +635,19 @@ class GeminiProvider implements GrowthAIProvider {
           startedAt,
           phase,
           status,
+          undefined,
+          { attempt: attemptNumber },
         );
+
+        if (!response.ok) {
+          googleErrorMetadata = await readGeminiGoogleErrorMetadata(
+            response,
+            this.key,
+            prompt,
+            question,
+            controller.signal,
+          );
+        }
 
         if (
           response.ok ||
@@ -513,10 +665,10 @@ class GeminiProvider implements GrowthAIProvider {
           phase,
           status,
           "http_error",
+          { attempt: attemptNumber, ...googleErrorMetadata },
         );
 
-        await response.body?.cancel();
-        await waitForGeminiRetry(attempt === 0 ? 1_000 : 2_000, controller.signal);
+        await waitForGeminiRetry(getGeminiRetryDelayMs(attempt), controller.signal);
       }
 
       if (!response) {
@@ -556,6 +708,8 @@ class GeminiProvider implements GrowthAIProvider {
         startedAt,
         phase,
         status,
+        undefined,
+        { attempt: attemptNumber },
       );
 
       const text =
@@ -573,12 +727,7 @@ class GeminiProvider implements GrowthAIProvider {
 
       return parseProviderJson(text, question);
     } catch (error) {
-      if (
-  error !== null &&
-  typeof error === "object" &&
-  "name" in error &&
-  error.name === "AbortError"
-) {
+      if (isAbortError(error)) {
         if (!timedOut) {
           logGeminiDiagnostic(
             "warn",
@@ -588,6 +737,7 @@ class GeminiProvider implements GrowthAIProvider {
             phase,
             status,
             "aborted",
+            { attempt: attemptNumber },
           );
         }
 
@@ -609,6 +759,7 @@ class GeminiProvider implements GrowthAIProvider {
               (status < 200 || status >= 300)
             ? "http_error"
             : "provider_error",
+        { attempt: attemptNumber, ...googleErrorMetadata },
       );
 
       throw error;
