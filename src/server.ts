@@ -1,3 +1,4 @@
+
 import "./lib/error-capture";
 
 import { consumeLastCapturedError } from "./lib/error-capture";
@@ -44,10 +45,12 @@ function getServerSecret(env: unknown, name: string) {
     const value = (env as Record<string, unknown>)[name];
     if (typeof value === "string" && value.trim()) return value.trim();
   }
+
   if (typeof process !== "undefined") {
     const value = process.env[name];
     if (value?.trim()) return value.trim();
   }
+
   return "";
 }
 
@@ -88,7 +91,9 @@ Context: ${JSON.stringify(context)}`;
 
 function isCampaignGovernanceReview(value: unknown): value is CampaignGovernanceReview {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+
   const review = value as Record<string, unknown>;
+
   return (
     Array.isArray(review["achievementByReview"]) &&
     review["achievementByReview"].every(
@@ -101,7 +106,10 @@ function isCampaignGovernanceReview(value: unknown): value is CampaignGovernance
   );
 }
 
-function reviewIsGroundedInQuestion(review: CampaignGovernanceReview, question: string) {
+function reviewIsGroundedInQuestion(
+  review: CampaignGovernanceReview,
+  question: string,
+) {
   if (
     review.achievementByReview.length > 1 &&
     !/\b(?:two|2|both|consecutive|back[- ]to[- ]back|in a row|second review|review\s*(?:#|number)?\s*2)\b/i.test(
@@ -110,11 +118,15 @@ function reviewIsGroundedInQuestion(review: CampaignGovernanceReview, question: 
   ) {
     return false;
   }
-  const percentages = [...question.matchAll(/(\d+(?:\.\d+)?)\s*(?:%|percent)/gi)].map((match) =>
-    Number(match[1]),
-  );
+
+  const percentages = [
+    ...question.matchAll(/(\d+(?:\.\d+)?)\s*(?:%|percent)/gi),
+  ].map((match) => Number(match[1]));
+
   if (
-    !review.achievementByReview.every((achievement) => percentages.includes(achievement)) ||
+    !review.achievementByReview.every((achievement) =>
+      percentages.includes(achievement),
+    ) ||
     !percentages.includes(review.trackingPercent)
   ) {
     return false;
@@ -124,15 +136,22 @@ function reviewIsGroundedInQuestion(review: CampaignGovernanceReview, question: 
     .replace(/\d[\d,]*(?:\.\d+)?\s*(?:%|percent)/gi, "")
     .match(/\d[\d,]*(?:\.\d+)?/g)
     ?.map((value) => Number(value.replaceAll(",", "")));
-  if (!amounts?.includes(review.actualCampaignCost) || !amounts.includes(review.approvedPlanCost)) {
+
+  if (
+    !amounts?.includes(review.actualCampaignCost) ||
+    !amounts.includes(review.approvedPlanCost)
+  ) {
     return false;
   }
 
   const evidenceIsNegative =
-    /\b(?:insufficient|inadequate|not enough|no|underpowered|not significant)\b/i.test(question);
-  const evidenceIsPositive = /\b(?:sufficient|adequate|enough|significant|powered)\b/i.test(
-    question,
-  );
+    /\b(?:insufficient|inadequate|not enough|no|underpowered|not significant)\b/i.test(
+      question,
+    );
+
+  const evidenceIsPositive =
+    /\b(?:sufficient|adequate|enough|significant|powered)\b/i.test(question);
+
   return review.statisticalEvidenceSufficient
     ? evidenceIsPositive && !evidenceIsNegative
     : evidenceIsNegative;
@@ -145,10 +164,14 @@ function isCampaignStopAction(action: ProposedAction) {
 }
 
 function recommendsBudgetReallocation(recommendation: string) {
-  const mentionsFunding = /\b(?:budget|fund(?:s|ing)?|spend|allocation)\b/i.test(recommendation);
-  const mentionsMovement = /\b(?:reallocat\w*|redistribut\w*|shift\w*|transfer\w*|move)\b/i.test(
-    recommendation,
-  );
+  const mentionsFunding =
+    /\b(?:budget|fund(?:s|ing)?|spend|allocation)\b/i.test(recommendation);
+
+  const mentionsMovement =
+    /\b(?:reallocat\w*|redistribut\w*|shift\w*|transfer\w*|move)\b/i.test(
+      recommendation,
+    );
+
   return (
     mentionsFunding &&
     mentionsMovement &&
@@ -158,31 +181,54 @@ function recommendsBudgetReallocation(recommendation: string) {
   );
 }
 
-function parseProviderJson(text: string, question: string): GrowthAnalysisResponse {
+function parseProviderJson(
+  text: string,
+  question: string,
+): GrowthAnalysisResponse {
   const cleaned = text
     .trim()
     .replace(/^```(?:json)?/i, "")
     .replace(/```$/, "")
     .trim();
+
   const parsed = JSON.parse(cleaned) as Record<string, unknown>;
-  if (typeof parsed["summary"] !== "string") throw new Error("Malformed provider summary.");
+
+  if (typeof parsed["summary"] !== "string") {
+    throw new Error("Malformed provider summary.");
+  }
+
   const review =
     isCampaignGovernanceReview(parsed["campaignReview"]) &&
     reviewIsGroundedInQuestion(parsed["campaignReview"], question)
       ? parsed["campaignReview"]
       : undefined;
-  let campaignGovernanceResult: ReturnType<typeof buildCampaignGovernanceResult>;
+
+  let campaignGovernanceResult: ReturnType<
+    typeof buildCampaignGovernanceResult
+  >;
+
   try {
-    campaignGovernanceResult = buildCampaignGovernanceResult(review, question);
+    campaignGovernanceResult = buildCampaignGovernanceResult(
+      review,
+      question,
+    );
   } catch {
     campaignGovernanceResult = undefined;
   }
+
   const campaignDecision = campaignGovernanceResult?.decision;
+
   const recommendations = Array.isArray(parsed["recommendations"])
     ? parsed["recommendations"]
         .filter((item): item is string => typeof item === "string")
         .filter((item) => {
-          if (recommendsBudgetReallocation(item) && campaignDecision !== "SCALE") return false;
+          if (
+            recommendsBudgetReallocation(item) &&
+            campaignDecision !== "SCALE"
+          ) {
+            return false;
+          }
+
           if (
             /\b(?:stop|pause|halt|cancel|shut(?:\s*down)?|discontinue|terminate|suspend)\b/i.test(
               item,
@@ -194,24 +240,42 @@ function parseProviderJson(text: string, question: string): GrowthAnalysisRespon
           ) {
             return false;
           }
+
           return true;
         })
         .slice(0, 5)
     : [];
-  const proposedActions = [];
+
+  const proposedActions: ProposedAction[] = [];
+
   if (Array.isArray(parsed["proposedActions"])) {
     for (const candidate of parsed["proposedActions"].slice(0, 3)) {
       try {
         const action = validateProposedAction(candidate);
-        if (isCampaignStopAction(action) && campaignDecision !== "STOP") continue;
-        if (recommendsBudgetReallocation(action.title) && campaignDecision !== "SCALE") continue;
+
+        if (
+          isCampaignStopAction(action) &&
+          campaignDecision !== "STOP"
+        ) {
+          continue;
+        }
+
+        if (
+          recommendsBudgetReallocation(action.title) &&
+          campaignDecision !== "SCALE"
+        ) {
+          continue;
+        }
+
         proposedActions.push(action);
       } catch {
         // Invalid model suggestions are discarded rather than executed.
       }
     }
   }
+
   const normalizedSummary = normalizeCurrencyLabels(parsed["summary"]);
+
   const safeSummary =
     campaignDecision === "SCALE"
       ? normalizedSummary
@@ -229,6 +293,7 @@ function parseProviderJson(text: string, question: string): GrowthAnalysisRespon
                 )),
           )
           .join(" ");
+
   return {
     summary:
       safeSummary ||
@@ -243,7 +308,8 @@ function parseProviderJson(text: string, question: string): GrowthAnalysisRespon
     ...(campaignGovernanceResult
       ? {
           campaignDecision: campaignGovernanceResult.decision,
-          campaignDecisionPresentation: campaignGovernanceResult.presentation,
+          campaignDecisionPresentation:
+            campaignGovernanceResult.presentation,
         }
       : {}),
   };
@@ -251,7 +317,11 @@ function parseProviderJson(text: string, question: string): GrowthAnalysisRespon
 
 const GEMINI_PROVIDER_TIMEOUT_MS = 45_000;
 
-type GeminiProviderPhase = "fetch" | "response_headers" | "response_body" | "processing";
+type GeminiProviderPhase =
+  | "fetch"
+  | "response_headers"
+  | "response_body"
+  | "processing";
 
 function logGeminiDiagnostic(
   level: "info" | "warn" | "error",
@@ -260,7 +330,11 @@ function logGeminiDiagnostic(
   startedAt: number,
   phase: GeminiProviderPhase,
   status?: number,
-  errorType?: "aborted" | "http_error" | "response_parse_error" | "provider_error",
+  errorType?:
+    | "aborted"
+    | "http_error"
+    | "response_parse_error"
+    | "provider_error",
 ) {
   const details = {
     requestId,
@@ -269,65 +343,187 @@ function logGeminiDiagnostic(
     ...(status === undefined ? {} : { status }),
     ...(errorType === undefined ? {} : { errorType }),
   };
-  const log = level === "info" ? console.info : level === "warn" ? console.warn : console.error;
+
+  const log =
+    level === "info"
+      ? console.info
+      : level === "warn"
+        ? console.warn
+        : console.error;
+
   log(`[Gemini] ${event}`, details);
 }
 
 class GeminiProvider implements GrowthAIProvider {
   name = "gemini" as const;
+
   constructor(
     private key: string,
     private model: string,
   ) {}
-  async generate(prompt: string, _context: GrowthChatContext, question: string) {
+
+  async generate(
+    prompt: string,
+    _context: GrowthChatContext,
+    question: string,
+  ): Promise<GrowthAnalysisResponse> {
     const requestId = crypto.randomUUID();
     const startedAt = Date.now();
     const controller = new AbortController();
+
     let phase: GeminiProviderPhase = "fetch";
     let status: number | undefined;
     let timedOut = false;
-    logGeminiDiagnostic("info", "request started", requestId, startedAt, phase);
+
+    logGeminiDiagnostic(
+      "info",
+      "request started",
+      requestId,
+      startedAt,
+      phase,
+    );
+
     const timeout = setTimeout(() => {
       timedOut = true;
-      logGeminiDiagnostic("warn", "request timed out", requestId, startedAt, phase, status);
+
+      logGeminiDiagnostic(
+        "warn",
+        "request timed out",
+        requestId,
+        startedAt,
+        phase,
+        status,
+      );
+
       controller.abort();
     }, GEMINI_PROVIDER_TIMEOUT_MS);
+
     try {
-      const response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(this.model)}:generateContent`,
-        {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            "x-goog-api-key": this.key,
+      let response: Response | null = null;
+
+      const retryableStatuses = [408, 429, 500, 502, 503, 504];
+
+      for (let attempt = 0; attempt < 3; attempt++) {
+        phase = "fetch";
+
+        response = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(this.model)}:generateContent`,
+          {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "x-goog-api-key": this.key,
+            },
+            signal: controller.signal,
+            body: JSON.stringify({
+              contents: [
+                {
+                  role: "user",
+                  parts: [{ text: prompt }],
+                },
+              ],
+              generationConfig: {
+                temperature: 0.2,
+                responseMimeType: "application/json",
+              },
+            }),
           },
-          signal: controller.signal,
-          body: JSON.stringify({
-            contents: [{ role: "user", parts: [{ text: prompt }] }],
-            generationConfig: { temperature: 0.2, responseMimeType: "application/json" },
-          }),
-        },
-      );
-      status = response.status;
-      phase = "response_headers";
-      logGeminiDiagnostic("info", "response headers received", requestId, startedAt, phase, status);
-      if (!response.ok) {
-        if (response.status === 429)
-          throw new Error("The AI provider is rate limited. Please retry shortly.");
-        throw new Error(`AI provider returned HTTP ${response.status}.`);
+        );
+
+        status = response.status;
+        phase = "response_headers";
+
+        logGeminiDiagnostic(
+          "info",
+          "response headers received",
+          requestId,
+          startedAt,
+          phase,
+          status,
+        );
+
+        if (
+          response.ok ||
+          !retryableStatuses.includes(response.status) ||
+          attempt === 2
+        ) {
+          break;
+        }
+
+        logGeminiDiagnostic(
+          "warn",
+          "transient provider response; retrying",
+          requestId,
+          startedAt,
+          phase,
+          status,
+        );
+
+        await response.text();
+
+        await Promise.resolve();
       }
+
+      if (!response) {
+        throw new Error("Gemini did not return a response.");
+      }
+
+      phase = "response_headers";
+
+      if (!response.ok) {
+        if (response.status === 429) {
+          throw new Error(
+            "The AI provider is rate limited. Please retry shortly.",
+          );
+        }
+
+        throw new Error(
+          `AI provider returned HTTP ${response.status}.`,
+        );
+      }
+
       phase = "response_body";
+
       const payload = (await response.json()) as {
-        candidates?: { content?: { parts?: { text?: string }[] } }[];
+        candidates?: {
+          content?: {
+            parts?: {
+              text?: string;
+            }[];
+          };
+        }[];
       };
-      logGeminiDiagnostic("info", "response body read", requestId, startedAt, phase, status);
+
+      logGeminiDiagnostic(
+        "info",
+        "response body read",
+        requestId,
+        startedAt,
+        phase,
+        status,
+      );
+
       const text =
-        payload.candidates?.[0]?.content?.parts?.map((part) => part.text ?? "").join("") ?? "";
-      if (!text) throw new Error("The AI provider returned an empty response.");
+        payload.candidates?.[0]?.content?.parts
+          ?.map((part) => part.text ?? "")
+          .join("") ?? "";
+
+      if (!text) {
+        throw new Error(
+          "The AI provider returned an empty response.",
+        );
+      }
+
       phase = "processing";
+
       return parseProviderJson(text, question);
     } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError") {
+      if (
+  error !== null &&
+  typeof error === "object" &&
+  "name" in error &&
+  error.name === "AbortError"
+) {
         if (!timedOut) {
           logGeminiDiagnostic(
             "warn",
@@ -339,8 +535,12 @@ class GeminiProvider implements GrowthAIProvider {
             "aborted",
           );
         }
-        throw new Error("The AI provider timed out. Please retry.");
+
+        throw new Error(
+          "The AI provider timed out. Please retry.",
+        );
       }
+
       logGeminiDiagnostic(
         "error",
         "provider error",
@@ -350,10 +550,12 @@ class GeminiProvider implements GrowthAIProvider {
         status,
         error instanceof SyntaxError
           ? "response_parse_error"
-          : status !== undefined && (status < 200 || status >= 300)
+          : status !== undefined &&
+              (status < 200 || status >= 300)
             ? "http_error"
             : "provider_error",
       );
+
       throw error;
     } finally {
       clearTimeout(timeout);
@@ -363,13 +565,19 @@ class GeminiProvider implements GrowthAIProvider {
 
 function getProvider(env: unknown): GrowthAIProvider | null {
   const key = getServerSecret(env, "GEMINI_API_KEY");
+
   return key
-    ? new GeminiProvider(key, resolveGeminiModel(getServerSecret(env, "GEMINI_MODEL")))
+    ? new GeminiProvider(
+        key,
+        resolveGeminiModel(getServerSecret(env, "GEMINI_MODEL")),
+      )
     : null;
 }
 
 function getConfiguredProvider(env: unknown): "gemini" | "local" {
-  return getServerSecret(env, "GEMINI_API_KEY") ? "gemini" : "local";
+  return getServerSecret(env, "GEMINI_API_KEY")
+    ? "gemini"
+    : "local";
 }
 
 async function getServerEntry(): Promise<ServerEntry> {
@@ -378,20 +586,28 @@ async function getServerEntry(): Promise<ServerEntry> {
       (m) => (m.default ?? m) as ServerEntry,
     );
   }
+
   return serverEntryPromise;
 }
 
 // h3 swallows in-handler throws into a normal 500 Response with body
 // {"unhandled":true,"message":"HTTPError"} — try/catch alone never fires for those.
-async function normalizeCatastrophicSsrResponse(response: Response): Promise<Response> {
+async function normalizeCatastrophicSsrResponse(
+  response: Response,
+): Promise<Response> {
   if (response.status < 500) return response;
+
   const contentType = response.headers.get("content-type") ?? "";
   if (!contentType.includes("application/json")) return response;
 
   const body = await response.clone().text();
   if (!isH3SwallowedErrorBody(body)) return response;
 
-  console.error(consumeLastCapturedError() ?? new Error(`h3 swallowed SSR error: ${body}`));
+  console.error(
+    consumeLastCapturedError() ??
+      new Error(`h3 swallowed SSR error: ${body}`),
+  );
+
   return new Response(renderErrorPage(), {
     status: 500,
     headers: { "content-type": "text/html; charset=utf-8" },
@@ -400,8 +616,15 @@ async function normalizeCatastrophicSsrResponse(response: Response): Promise<Res
 
 function isH3SwallowedErrorBody(body: string): boolean {
   try {
-    const payload = JSON.parse(body) as { unhandled?: unknown; message?: unknown };
-    return payload.unhandled === true && payload.message === "HTTPError";
+    const payload = JSON.parse(body) as {
+      unhandled?: unknown;
+      message?: unknown;
+    };
+
+    return (
+      payload.unhandled === true &&
+      payload.message === "HTTPError"
+    );
   } catch {
     return false;
   }
@@ -414,50 +637,108 @@ export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
     try {
       const url = new URL(request.url);
+
       if (url.pathname === "/api/growth-chat/status") {
         if (request.method !== "GET") {
-          return jsonResponse({ error: "Method not allowed." }, 405);
+          return jsonResponse(
+            { error: "Method not allowed." },
+            405,
+          );
         }
-        return jsonResponse({ provider: getConfiguredProvider(env) });
+
+        return jsonResponse({
+          provider: getConfiguredProvider(env),
+        });
       }
-      if (url.pathname === "/api/growth-chat" && request.method === "POST") {
+
+      if (
+        url.pathname === "/api/growth-chat" &&
+        request.method === "POST"
+      ) {
         let body: unknown;
+
         try {
           body = await request.json();
         } catch {
-          return jsonResponse({ error: "Request body must be valid JSON." }, 400);
+          return jsonResponse(
+            { error: "Request body must be valid JSON." },
+            400,
+          );
         }
-        if (!body || typeof body !== "object" || Array.isArray(body)) {
-          return jsonResponse({ error: "Request body is invalid." }, 400);
-        }
-        const payload = body as Record<string, unknown>;
-        const message = typeof payload["message"] === "string" ? payload["message"].trim() : "";
-        if (!message) return jsonResponse({ error: "A message is required." }, 400);
 
-        const assumptions = payload["assumptions"] as PlanningAssumptions | undefined;
-        const tasks = payload["tasks"] as GrowthTask[] | undefined;
-        const experiments = payload["experiments"] as GrowthExperiment[] | undefined;
-        const channelMix = payload["channelMix"] as { name: string; share: number }[] | undefined;
+        if (
+          !body ||
+          typeof body !== "object" ||
+          Array.isArray(body)
+        ) {
+          return jsonResponse(
+            { error: "Request body is invalid." },
+            400,
+          );
+        }
+
+        const payload = body as Record<string, unknown>;
+
+        const message =
+          typeof payload["message"] === "string"
+            ? payload["message"].trim()
+            : "";
+
+        if (!message) {
+          return jsonResponse(
+            { error: "A message is required." },
+            400,
+          );
+        }
+
+        const assumptions = payload[
+          "assumptions"
+        ] as PlanningAssumptions | undefined;
+
+        const tasks = payload["tasks"] as
+          | GrowthTask[]
+          | undefined;
+
+        const experiments = payload["experiments"] as
+          | GrowthExperiment[]
+          | undefined;
+
+        const channelMix = payload["channelMix"] as
+          | { name: string; share: number }[]
+          | undefined;
+
         if (
           !assumptions ||
           !Array.isArray(tasks) ||
           !Array.isArray(experiments) ||
           !Array.isArray(channelMix)
         ) {
-          return jsonResponse({ error: "Current application context is incomplete." }, 400);
+          return jsonResponse(
+            { error: "Current application context is incomplete." },
+            400,
+          );
         }
 
         if (payload["approvedAction"] !== undefined) {
           try {
-            const confirmed = executeApprovedAction(payload["approvedAction"]);
+            const confirmed = executeApprovedAction(
+              payload["approvedAction"],
+            );
+
             return jsonResponse({
               ok: true,
-              confirmedAction: "Task creation was validated and approved.",
+              confirmedAction:
+                "Task creation was validated and approved.",
               task: confirmed,
             });
           } catch (error) {
             return jsonResponse(
-              { error: error instanceof Error ? error.message : "The proposed action is invalid." },
+              {
+                error:
+                  error instanceof Error
+                    ? error.message
+                    : "The proposed action is invalid.",
+              },
               400,
             );
           }
@@ -470,42 +751,63 @@ export default {
           experiments,
           channelMix,
         });
+
         const provider = getProvider(env);
+
         if (!provider) {
           return jsonResponse({
             ...generateLocalAnalysis(message, context),
             providerStatus: "fallback-active",
           });
         }
+
         try {
           const result = await provider.generate(
             providerPrompt(message, context),
             context,
             message,
           );
-          return jsonResponse({ ...result, providerStatus: "gemini-connected" });
+
+          return jsonResponse({
+            ...result,
+            providerStatus: "gemini-connected",
+          });
         } catch (error) {
           return jsonResponse(
             {
               providerStatus: "provider-error",
-              error: error instanceof Error ? error.message : "Gemini request failed.",
+              error:
+                error instanceof Error
+                  ? error.message
+                  : "Gemini request failed.",
             },
             502,
           );
         }
       }
-      if (url.pathname === "/api/growth-chat" && request.method !== "POST") {
-        return jsonResponse({ error: "Method not allowed." }, 405);
+
+      if (
+        url.pathname === "/api/growth-chat" &&
+        request.method !== "POST"
+      ) {
+        return jsonResponse(
+          { error: "Method not allowed." },
+          405,
+        );
       }
 
       const handler = await getServerEntry();
       const response = await handler.fetch(request, env, ctx);
+
       return await normalizeCatastrophicSsrResponse(response);
     } catch (error) {
       console.error(error);
+
       return new Response(renderErrorPage(), {
         status: 500,
-        headers: { "content-type": "text/html; charset=utf-8" },
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+        },
       });
     }
   },
