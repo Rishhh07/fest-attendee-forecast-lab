@@ -354,6 +354,28 @@ function logGeminiDiagnostic(
   log(`[Gemini] ${event}`, details);
 }
 
+function waitForGeminiRetry(delayMs: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+
+    const timeout = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, delayMs);
+
+    const onAbort = () => {
+      clearTimeout(timeout);
+      signal.removeEventListener("abort", onAbort);
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 class GeminiProvider implements GrowthAIProvider {
   name = "gemini" as const;
 
@@ -401,34 +423,67 @@ class GeminiProvider implements GrowthAIProvider {
     try {
       let response: Response | null = null;
 
-      const retryableStatuses = [408, 429, 500, 502, 503, 504];
+      const retryableStatuses = new Set([408, 429, 500, 502, 503, 504]);
 
       for (let attempt = 0; attempt < 3; attempt++) {
-        phase = "fetch";
+        if (controller.signal.aborted) {
+          throw new DOMException("Aborted", "AbortError");
+        }
 
-        response = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(this.model)}:generateContent`,
-          {
-            method: "POST",
-            headers: {
-              "content-type": "application/json",
-              "x-goog-api-key": this.key,
-            },
-            signal: controller.signal,
-            body: JSON.stringify({
-              contents: [
-                {
-                  role: "user",
-                  parts: [{ text: prompt }],
-                },
-              ],
-              generationConfig: {
-                temperature: 0.2,
-                responseMimeType: "application/json",
+        phase = "fetch";
+        status = undefined;
+
+        try {
+          response = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(this.model)}:generateContent`,
+            {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                "x-goog-api-key": this.key,
               },
-            }),
-          },
-        );
+              signal: controller.signal,
+              body: JSON.stringify({
+                contents: [
+                  {
+                    role: "user",
+                    parts: [{ text: prompt }],
+                  },
+                ],
+                generationConfig: {
+                  temperature: 0.2,
+                  responseMimeType: "application/json",
+                },
+              }),
+            },
+          );
+        } catch (error) {
+          if (
+            controller.signal.aborted ||
+            (error !== null &&
+              typeof error === "object" &&
+              "name" in error &&
+              error.name === "AbortError")
+          ) {
+            throw error;
+          }
+
+          if (!(error instanceof TypeError) || attempt === 2) {
+            throw new Error("The AI provider request failed. Please retry.");
+          }
+
+          logGeminiDiagnostic(
+            "warn",
+            "transient provider failure; retrying",
+            requestId,
+            startedAt,
+            phase,
+            undefined,
+            "provider_error",
+          );
+          await waitForGeminiRetry(attempt === 0 ? 1_000 : 2_000, controller.signal);
+          continue;
+        }
 
         status = response.status;
         phase = "response_headers";
@@ -444,7 +499,7 @@ class GeminiProvider implements GrowthAIProvider {
 
         if (
           response.ok ||
-          !retryableStatuses.includes(response.status) ||
+          !retryableStatuses.has(response.status) ||
           attempt === 2
         ) {
           break;
@@ -457,11 +512,11 @@ class GeminiProvider implements GrowthAIProvider {
           startedAt,
           phase,
           status,
+          "http_error",
         );
 
-        await response.text();
-
-        await Promise.resolve();
+        await response.body?.cancel();
+        await waitForGeminiRetry(attempt === 0 ? 1_000 : 2_000, controller.signal);
       }
 
       if (!response) {
